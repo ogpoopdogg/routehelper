@@ -1270,6 +1270,9 @@
         .job-info { padding-left: 2px; }
         .job-name { font-size: calc(13.5px * var(--ec-stop, 1)); font-weight: 700; letter-spacing: -0.01em; }
         .job-address { font-size: calc(11.5px * var(--ec-stop, 1)); color: var(--text-2); }
+        .job-deliver { margin-top: 2px; font-size: calc(11.5px * var(--ec-stop, 1)); line-height: 1.3; color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+        .job-deliver-label { color: var(--accent-text); font-weight: 700; }
+        .job-deliver b { color: var(--text); font-weight: 600; }
         .job-city { color: var(--text-2); }
         /* Next stop: a gold outline and a small NEXT tag instead of an extra line */
         .job-item.next-stop:not(.checked) { padding-top: calc(4px * var(--ec-stop, 1)); padding-bottom: calc(4px * var(--ec-stop, 1)); background: var(--surface-2); border-color: rgba(245, 197, 24, 0.55); box-shadow: 0 0 0 1px rgba(245, 197, 24, 0.22), 0 0 18px -6px rgba(245, 197, 24, 0.5); }
@@ -4219,6 +4222,19 @@
             });
         }
 
+        // ---------- DELIVER TO (stops added by dispatch) ----------
+        // A pickup that dispatch put on this list (dispatch app, "Add to a driver's list") carries who it is
+        // going to in deliver_to { name, address, city, unit }, so the driver can fill in the waybill. The driver
+        // doesn't drive there with this stop; it is shown under the pickup's address only.
+        function ecDeliverToHtml(job) {
+            const d = job && job.deliver_to;
+            if (!d || typeof d !== 'object') return '';
+            const name = String(d.name || '').trim();
+            const where = [d.address, d.unit, d.city].map(v => String(v || '').trim()).filter(Boolean).join(', ');
+            if (!name && !where) return '';
+            return `<div class="job-deliver"><span class="job-deliver-label">Deliver to:</span> ${name ? `<b>${ecEscapeHtml(name)}</b>` : ''}${name && where ? ', ' : ''}${ecEscapeHtml(where)}</div>`;
+        }
+
         // ---------- CUSTOMER LIST KEPT ON THE PHONE ----------
         // The Firebase web code keeps nothing on the phone, so an app opened with no signal had
         // no customers: no name suggestions, and the mic couldn't find anyone. A copy of the
@@ -5562,6 +5578,7 @@
                         <div class="job-info"${isChecked ? '' : ` role="button" tabindex="0" aria-label="Navigate to ${ecEscapeHtml(name)} in Google Maps" onclick="event.stopPropagation(); openJobInMaps(this.closest('.job-item').dataset.id)" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }"`}>
                             <div class="job-name">${ecEscapeHtml(name)}</div>
                             <div class="job-address"><span class="job-street">${ecEscapeHtml(job.pickup_location || '')}</span>, <span class="job-city">${ecEscapeHtml(job.city || '')}</span></div>
+                            ${ecDeliverToHtml(job)}
                         </div>
                         <div class="custom-checkbox" role="checkbox" tabindex="0" aria-checked="${isChecked ? 'true' : 'false'}" aria-label="Done" onclick="event.stopPropagation(); toggleChecked(this.closest('.job-item').dataset.id)" onkeydown="if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); this.click(); }">
                             <svg viewBox="0 0 24 24">
