@@ -1273,6 +1273,7 @@
         .job-deliver { margin-top: 2px; font-size: calc(11.5px * var(--ec-stop, 1)); line-height: 1.3; color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
         .job-deliver-label { color: var(--accent-text); font-weight: 700; }
         .job-deliver b { color: var(--text); font-weight: 600; }
+        .job-same-stop { display: inline-block; margin-top: 3px; padding: 1px 7px; border-radius: 999px; font-size: calc(11px * var(--ec-stop, 1)); font-weight: 700; color: var(--accent-text); background: var(--accent-soft); border: 1px solid var(--accent-ring); }
         .job-city { color: var(--text-2); }
         /* Next stop: a gold outline and a small NEXT tag instead of an extra line */
         .job-item.next-stop:not(.checked) { padding-top: calc(4px * var(--ec-stop, 1)); padding-bottom: calc(4px * var(--ec-stop, 1)); background: var(--surface-2); border-color: rgba(245, 197, 24, 0.55); box-shadow: 0 0 0 1px rgba(245, 197, 24, 0.22), 0 0 18px -6px rgba(245, 197, 24, 0.5); }
@@ -2369,8 +2370,69 @@
         // Numbers every stop in routeState.order 1, 2, 3… with no gaps or repeats.
         function ecRenumberFromOrder() {
             const numbers = {};
+            routeState.order = ecUniqueIds(routeState.order);
             routeState.order.forEach((id, i) => { numbers[id] = i + 1; });
             routeState.assignedIndices = numbers;
+        }
+        // A route order with each stop once (Route Planner once saved 3 jobs twice: 1, 3, 2, 1, 2, 3).
+        // Takes an array, or the object Firebase can hand back for one.
+        function ecUniqueIds(list) {
+            const arr = Array.isArray(list) ? list : (list && typeof list === 'object' ? Object.values(list) : []);
+            const seen = new Set(), out = [];
+            arr.forEach(id => {
+                if (id === null || id === undefined || id === '') return;
+                const k = String(id);
+                if (!seen.has(k)) { seen.add(k); out.push(k); }
+            });
+            return out;
+        }
+
+        // ===== ONE STOP, SEVERAL JOBS =====
+        // Each job is its own waybill: its own card, its own check box, its own record and route place.
+        // In a made route, jobs for the same customer at the same place, one right after the other, share
+        // the stop's number (list, map pins, "is now stop N"), and each card says so. Same place = same name
+        // (any capitals) and within 40 m, or the same address and city when one has no map spot.
+        // Same rule as Route Planner. Not while numbering stops on the map. Nothing is saved differently.
+        const EC_SAME_STOP_METERS = 40;
+        function ecStopTextKey(v) { return String(v || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+        function ecSameStopPlace(a, b) {
+            if (!a || !b) return false;
+            const name = ecStopTextKey(a.name);
+            if (!name || name !== ecStopTextKey(b.name)) return false;
+            const spot = j => j.lat !== null && j.lat !== undefined && j.lng !== null && j.lng !== undefined &&
+                isFinite(Number(j.lat)) && isFinite(Number(j.lng)) && !(Number(j.lat) === 0 && Number(j.lng) === 0);
+            if (spot(a) && spot(b)) {
+                return haversineDistanceKm({ lat: Number(a.lat), lng: Number(a.lng) }, { lat: Number(b.lat), lng: Number(b.lng) }) * 1000 <= EC_SAME_STOP_METERS;
+            }
+            const addr = ecStopTextKey(a.pickup_location);
+            return !!addr && addr === ecStopTextKey(b.pickup_location) && ecStopTextKey(a.city) === ecStopTextKey(b.city);
+        }
+        // id -> { num, ids, k } (k = this job's place in its stop, from 1) for the numbered stops of a made
+        // route, only when at least one stop has more than one job. {} = nothing shared, numbers unchanged.
+        function ecStopGroups() {
+            if (!routeState.isFinalized || isOrderingMode) return {};
+            const ordered = ecUniqueIds(routeState.order).filter(id => ecIsActiveStop(id) && routeState.assignedIndices[id]);
+            const groups = [];
+            ordered.forEach(id => {
+                const last = groups[groups.length - 1];
+                if (last && ecSameStopPlace(jobs[last[0]], jobs[id])) last.push(id);
+                else groups.push([id]);
+            });
+            if (!groups.some(g => g.length > 1)) return {};
+            const out = {};
+            groups.forEach((g, i) => g.forEach((id, k) => { out[id] = { num: i + 1, ids: g, k: k + 1 }; }));
+            return out;
+        }
+        // The number shown for a job: its stop's number when jobs share a stop, otherwise its own
+        function ecShownStop(id, groups) {
+            const g = (groups || ecStopGroups())[id];
+            return g ? g.num : (routeState.assignedIndices[id] || null);
+        }
+        function ecSameStopChipHtml(id, groups) {
+            const g = groups[id];
+            if (!g || g.ids.length < 2) return '';
+            const text = g.k === 1 ? `${g.ids.length} jobs at this stop` : `Same stop · job ${g.k} of ${g.ids.length}`;
+            return `<div class="job-same-stop">${ecEscapeHtml(text)}</div>`;
         }
 
         // In-app message strip instead of browser alert boxes (#26).
@@ -4207,7 +4269,7 @@
             Object.keys(pendingStopDeletes).forEach(id => { delete mergedStops[id]; });
             jobs = mergedStops;
             if (!routeSavePending) {
-                routeState.order = routeData.order || [];
+                routeState.order = ecUniqueIds(routeData.order);
                 routeState.isFinalized = routeData.isFinalized || false;
                 routeState.assignedIndices = routeData.assignedIndices || {};
                 routeState.autoOptimized = routeData.autoOptimized || false;
@@ -4452,7 +4514,7 @@
                     jobs = raw.jobs;
                     pendingJobIds = {};
                     (raw.pending || []).forEach(id => { if (jobs[id]) pendingJobIds[id] = true; });
-                    routeState.order = raw.order || [];
+                    routeState.order = ecUniqueIds(raw.order);
                     routeState.assignedIndices = raw.assignedIndices || {};
                     routeState.isFinalized = raw.isFinalized || false;
                     routeState.autoOptimized = raw.autoOptimized || false;
@@ -4495,6 +4557,7 @@
             // Write the route's order and numbers. Stops are written one at a time where they
             // change (add, delete, type, location), never as a whole list, so this save can't
             // erase a stop added on another phone (#2).
+            routeState.order = ecUniqueIds(routeState.order);
             const routeData = {
                 label: currentUser,
                 timestamp: Date.now(),
@@ -5004,7 +5067,7 @@
                 updateAutoOptimizeButtonVisual();
                 // The stop leaves the top of the list for its numbered place, and the list doesn't
                 // scroll after it, so say where it went.
-                if (byRoad) ecToast(`${newJob.name || 'New stop'} is now stop ${routeState.assignedIndices[newId]}.`);
+                if (byRoad) ecToast(`${newJob.name || 'New stop'} is now stop ${ecShownStop(newId)}.`);
 
                 // Rebuild the route line from the new order. Legs are cached by their exact
                 // ends, so only the new legs are asked of Google.
@@ -5516,7 +5579,7 @@
         // otherwise cards animate to the wrong position and then visibly snap when re-rendered.
         function computeBaseDisplayOrder() {
             const pendingJobs = ecActiveStopIds();
-            const ordered = routeState.order.filter(ecIsActiveStop);
+            const ordered = ecUniqueIds(routeState.order).filter(ecIsActiveStop);
             const existing = new Set(ordered);
             const extra = pendingJobs.filter(id => !existing.has(id));
             // Stops without a number always show at the top, newest first, so a stop just added
@@ -5553,13 +5616,14 @@
             const unchecked = displayOrder.filter(id => !checkedStops.includes(id));
             const checked = checkedStops.filter(id => displayOrder.includes(id));
             const nextStopId = unchecked.find(id => routeState.assignedIndices[id]) || null;
+            const stopGroups = ecStopGroups(); // jobs at the same place share the stop's number
 
             // Every name, address and id goes through ecEscapeHtml, so text like < or " can't
             // break the list or run as code. Buttons read the stop id from the card's data-id.
             const cardHtml = (id, isLast) => {
                 const job = jobs[id];
                 if (!job) return '';
-                const number = routeState.assignedIndices[id] || null;
+                const number = routeState.assignedIndices[id] ? ecShownStop(id, stopGroups) : null;
                 const isChecked = checkedStops.includes(id);
                 const jobType = (job.type === 'pickup' || job.type === 'both') ? job.type : 'delivery';
                 const hasNote = ecHasNote(job);
@@ -5579,6 +5643,7 @@
                             <div class="job-name">${ecEscapeHtml(name)}</div>
                             <div class="job-address"><span class="job-street">${ecEscapeHtml(job.pickup_location || '')}</span>, <span class="job-city">${ecEscapeHtml(job.city || '')}</span></div>
                             ${ecDeliverToHtml(job)}
+                            ${ecSameStopChipHtml(id, stopGroups)}
                         </div>
                         <div class="custom-checkbox" role="checkbox" tabindex="0" aria-checked="${isChecked ? 'true' : 'false'}" aria-label="Done" onclick="event.stopPropagation(); toggleChecked(this.closest('.job-item').dataset.id)" onkeydown="if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); this.click(); }">
                             <svg viewBox="0 0 24 24">
@@ -6247,14 +6312,24 @@
 
             const isOrdering = isOrderingMode;
             const isFinal = routeState.isFinalized;
+            // Jobs sharing a stop: one pin (the first one not checked off) with the stop's number and "×N"
+            const stopGroups = ecStopGroups();
+            const pinFor = {};
 
             pendingJobs.forEach(id => {
-                const job = jobs[id];
+                let job = jobs[id];
                 const lat = job.lat;
                 const lng = job.lng;
                 if (!lat || !lng) return; // skip if not geocoded yet
+                const group = stopGroups[id];
+                if (group) {
+                    const left = group.ids.filter(x => pendingJobs.includes(x));
+                    if (pinFor[group.num]) return;
+                    pinFor[group.num] = true;
+                    if (left.length > 1) job = Object.assign({}, job, { name: `${job.name || 'Stop'} ×${left.length}` });
+                }
 
-                const number = routeState.assignedIndices[id] || null;
+                const number = routeState.assignedIndices[id] ? ecShownStop(id, stopGroups) : null;
                 // While numbering stops, tapping a pin without a number gives it the next number.
                 const tappable = !isFinal && isOrdering && number === null;
                 const marker = ecCreatePin({
